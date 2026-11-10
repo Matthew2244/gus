@@ -46,9 +46,11 @@ Tested against a simulator and a fake WING built from the official WING remote p
 
 ## Install
 
-Command line: put `wing_autogain.py` somewhere on your PATH as `wing-autogain`.
+**Mac app:** [download Gus for Mac](https://github.com/Matthew2244/gus/releases/latest/download/Gus-mac.zip), open the zip, and drag Gus into Applications. It's signed and notarized by Apple, so it opens without a warning. It's built for Apple silicon Macs.
 
-App: run `GusApp/build.sh`. It needs Xcode, and it installs Gus.app in Applications.
+**Command line:** [download wing-autogain](https://github.com/Matthew2244/gus/releases/latest/download/wing-autogain), put it somewhere on your PATH, and make it executable with `chmod +x wing-autogain`. It needs Python 3.
+
+To build the app yourself instead, run `GusApp/build.sh`. It needs Xcode, and it installs Gus.app in Applications.
 
 ## License
 
