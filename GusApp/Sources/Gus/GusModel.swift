@@ -65,9 +65,9 @@ final class GusModel {
         let d = UserDefaults.standard
         d.register(defaults: ["practice": false, "dryRun": false, "each": false, "listen": 8,
                               "speak": true, "welcomed": false, "textScale": 1.0,
-                              "targetKind": TargetKind.everything.rawValue, "show": "The Woodshed"])
+                              "targetKind": TargetKind.everything.rawValue, "show": ShowLibrary.defaultShow])
         targetKind = TargetKind(rawValue: d.string(forKey: "targetKind") ?? "") ?? .everything
-        show = d.string(forKey: "show") ?? "The Woodshed"
+        show = library.resolve(d.string(forKey: "show") ?? ShowLibrary.defaultShow)
         sectionID = d.string(forKey: "section") ?? ""
         channelID = d.string(forKey: "channel") ?? ""
         practice = d.bool(forKey: "practice")
@@ -93,7 +93,9 @@ final class GusModel {
         let wanted = show
         Task.detached(priority: .userInitiated) {
             let names = lib.showNames()
-            let pick = names.contains(wanted) ? wanted : (names.first ?? wanted)
+            // A saved name that no longer matches a file falls back to the full rig show.
+            let pick = names.contains(wanted) ? wanted
+                : names.contains(ShowLibrary.defaultShow) ? ShowLibrary.defaultShow : (names.first ?? wanted)
             let contents = lib.contents(of: pick)
             await MainActor.run {
                 self.showNames = names

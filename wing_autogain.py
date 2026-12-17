@@ -59,7 +59,7 @@ DEFAULT_LOG = os.path.join(HOME, ".wing-autogain.log")
 STATE_DIR = os.path.join(HOME, ".cache", "wing-autogain")
 CONFIG_FILE = os.path.join(HOME, ".config", "wing-autogain", "config.json")
 SHOWS_DIR = os.path.join(HOME, "Documents", "WING Shows")
-DEFAULT_SIM_SHOW = "The Woodshed"
+DEFAULT_SIM_SHOW = "Studio - Band, full rig"
 
 # ---------------------------------------------------------------------------
 # Protocol facts
@@ -1320,6 +1320,35 @@ def parse_sim_signal(spec):
 # ---------------------------------------------------------------------------
 # Show files and name resolution
 # ---------------------------------------------------------------------------
+def _show_words(text):
+    """Lower case, punctuation dropped: "Studio - Band, full rig" -> "studio band full rig"."""
+    return " ".join(re.findall(r"[a-z0-9&]+", text.lower()))
+
+
+def match_show(name, stems):
+    """Pick one show from file names without .snap. Takes the full name or a clear part of it,
+    like "full rig" or "core rig deluxe". When several match and one is the plain show the
+    others build on ("Studio - Band, full rig" for its Deluxe, horn night and recording
+    versions), that one wins. Returns (stem, None) or (None, [the candidates])."""
+    if name in stems:
+        return name, None
+    want = _show_words(name)
+    if not want:
+        return None, []
+    hits = [s for s in stems if _show_words(s) == want]
+    if not hits:
+        hits = [s for s in stems if want in _show_words(s)]
+    if not hits:
+        words = want.split()
+        hits = [s for s in stems if all(w in _show_words(s).split() for w in words)]
+    if len(hits) == 1:
+        return hits[0], None
+    plain = [h for h in hits if all(o == h or o.startswith(h + ",") for o in hits)]
+    if len(plain) == 1:
+        return plain[0], None
+    return None, sorted(hits)
+
+
 def find_show(name):
     if os.path.isfile(name):
         return name
@@ -1328,11 +1357,13 @@ def find_show(name):
         if os.path.isfile(p):
             return p
     if os.path.isdir(SHOWS_DIR):
-        low = name.lower()
-        hits = [f for f in os.listdir(SHOWS_DIR)
-                if f.endswith(".snap") and low in f.lower()]
-        if len(hits) == 1:
-            return os.path.join(SHOWS_DIR, hits[0])
+        stems = [f[:-5] for f in os.listdir(SHOWS_DIR) if f.endswith(".snap")]
+        stem, choices = match_show(name, stems)
+        if stem:
+            return os.path.join(SHOWS_DIR, stem + ".snap")
+        if choices:
+            raise SystemExit("%r matches more than one show: %s. Say which one."
+                             % (name, "; ".join(choices)))
     raise SystemExit("Can't find a show called %r in %s." % (name, SHOWS_DIR))
 
 
@@ -2034,7 +2065,7 @@ def build_parser():
     w.add_argument("--input", "-i", action="append", metavar="A1",
                    help="an input by its source, like A1, B25 or LCL3. Repeat or comma-separate.")
     w.add_argument("--channel", "-c", action="append", metavar="NAME",
-                   help='a channel by name or number, like "Matt Vox", 32, or "aux 1"')
+                   help='a channel by name or number, like "Vocal Mic", 32, or "aux 1"')
     w.add_argument("--dca", "-d", action="append", metavar="NAME",
                    help="every channel in a DCA, by name or number, like VOCALS or 8")
     w.add_argument("--all", action="store_true",
@@ -2043,7 +2074,7 @@ def build_parser():
     c.add_argument("--host", help="the WING's IP address (or set it once with --set-host)")
     c.add_argument("--set-host", metavar="IP", help="remember the WING's address")
     c.add_argument("--show", metavar="NAME",
-                   help='read names from a show file, like "The Woodshed", instead of the console')
+                   help='read names from a show file, like "Studio - Band, core rig" or just "core rig", instead of the console')
     c.add_argument("--simulate", action="store_true",
                    help="use the built-in pretend WING instead of a real one")
     c.add_argument("--sim-signal", metavar="SPEC",

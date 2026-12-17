@@ -40,8 +40,40 @@ public struct ShowLibrary: Sendable {
             .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
     }
 
+    /// The show Gus opens with until another is picked: the full rig band show.
+    public static let defaultShow = "Studio - Band, full rig"
+
+    /// The file name (without .snap) for a show, from its full name or a clear part of it,
+    /// like "full rig". Unclear or unknown names come back unchanged.
+    public func resolve(_ show: String) -> String {
+        Self.match(show, in: showNames()) ?? show
+    }
+
+    /// Lower case, punctuation dropped: "Studio - Band, full rig" -> ["studio", "band", "full", "rig"].
+    static func words(_ text: String) -> [String] {
+        text.lowercased()
+            .components(separatedBy: CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "&")).inverted)
+            .filter { !$0.isEmpty }
+    }
+
+    /// Same rules as the CLI's match_show: the full name, then the words in order, then all the words
+    /// in any order. When several match and one is the plain show the others build on
+    /// ("Studio - Band, full rig" for its Deluxe, horn night and recording versions), that one wins.
+    public static func match(_ show: String, in names: [String]) -> String? {
+        if names.contains(show) { return show }
+        let want = words(show)
+        guard !want.isEmpty else { return nil }
+        let joined = want.joined(separator: " ")
+        var hits = names.filter { words($0) == want }
+        if hits.isEmpty { hits = names.filter { words($0).joined(separator: " ").contains(joined) } }
+        if hits.isEmpty { hits = names.filter { n in let w = Set(words(n)); return want.allSatisfy(w.contains) } }
+        if hits.count == 1 { return hits[0] }
+        let plain = hits.filter { h in hits.allSatisfy { $0 == h || $0.hasPrefix(h + ",") } }
+        return plain.count == 1 ? plain[0] : nil
+    }
+
     public func contents(of show: String) -> ShowContents {
-        let url = folder.appendingPathComponent(show + ".snap")
+        let url = folder.appendingPathComponent(resolve(show) + ".snap")
         guard let data = try? Data(contentsOf: url) else { return ShowContents() }
         return Self.parse(data)
     }

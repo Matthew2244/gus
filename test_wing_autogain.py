@@ -24,7 +24,7 @@ import unittest
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import wing_autogain as W  # noqa: E402
 
-SHOW = os.path.join(W.SHOWS_DIR, "The Woodshed.snap")
+SHOW = os.path.join(W.SHOWS_DIR, W.DEFAULT_SIM_SHOW + ".snap")
 HAVE_SHOW = os.path.isfile(SHOW)
 
 
@@ -407,6 +407,51 @@ class TestSimLoop(unittest.TestCase):
         self.assertTrue(any(l.startswith("Next: Kick In.") for l in lines))
 
 
+class TestShowNames(unittest.TestCase):
+    STEMS = ["Studio - Band, core rig", "Studio - Band, core rig, Deluxe", "Studio - Band, core rig, recording",
+             "Studio - Band, full rig", "Studio - Band, full rig, Deluxe", "Studio - Band, full rig, horn night",
+             "Studio - Band, full rig, recording", "Studio - Big band", "Tour - Full band",
+             "Tour - Full band, Golden reset", "Tour - Organ Trio", "Tour - Quartet Organ & Stack",
+             "Tour - Quintet Organ & Stack"]
+
+    def m(self, name):
+        return W.match_show(name, self.STEMS)
+
+    def test_full_name(self):
+        self.assertEqual(self.m("Studio - Band, full rig, Deluxe"), ("Studio - Band, full rig, Deluxe", None))
+
+    def test_partial_names(self):
+        self.assertEqual(self.m("full rig")[0], "Studio - Band, full rig")
+        self.assertEqual(self.m("Full Rig")[0], "Studio - Band, full rig")
+        self.assertEqual(self.m("core rig deluxe")[0], "Studio - Band, core rig, Deluxe")
+        self.assertEqual(self.m("horn night")[0], "Studio - Band, full rig, horn night")
+        self.assertEqual(self.m("big band")[0], "Studio - Big band")
+        self.assertEqual(self.m("tour full band")[0], "Tour - Full band")
+        self.assertEqual(self.m("organ trio")[0], "Tour - Organ Trio")
+
+    def test_unclear_names_list_the_choices(self):
+        stem, choices = self.m("organ")
+        self.assertIsNone(stem)
+        self.assertEqual(len(choices), 3)
+        self.assertEqual(self.m("recording")[1], ["Studio - Band, core rig, recording",
+                                                  "Studio - Band, full rig, recording"])
+        self.assertEqual(self.m("nothing like this"), (None, []))
+
+    def test_find_show_says_which_ones(self):
+        with tempfile.TemporaryDirectory() as d:
+            for s in self.STEMS:
+                open(os.path.join(d, s + ".snap"), "w").close()
+            old = W.SHOWS_DIR
+            W.SHOWS_DIR = d
+            try:
+                self.assertEqual(W.find_show("full rig"), os.path.join(d, "Studio - Band, full rig.snap"))
+                with self.assertRaises(SystemExit) as e:
+                    W.find_show("organ")
+                self.assertIn("more than one show", str(e.exception))
+            finally:
+                W.SHOWS_DIR = old
+
+
 class TestResolution(unittest.TestCase):
     def setUp(self):
         self.c = make_sim()
@@ -449,12 +494,12 @@ class TestResolution(unittest.TestCase):
         with self.assertRaises(SystemExit):
             self.r.resolve(channels=["ox"])
 
-    @unittest.skipUnless(HAVE_SHOW, "The Woodshed.snap not present")
+    @unittest.skipUnless(HAVE_SHOW, "the full rig show file is not present")
     def test_real_show_file(self):
         src, chans, dcas = W.load_show(SHOW)
         c = W.SimConsole(W.SimModel(src), chans, dcas)
-        t, skipped = W.Resolver(c, (src, chans, dcas)).resolve(dcas=["VOCALS"], channels=["Matt Vox"])
-        self.assertEqual([x.name for x in t], ["Matt Vox", "Vox 2", "Vox 3", "Vox 4", "Vox 5"])
+        t, skipped = W.Resolver(c, (src, chans, dcas)).resolve(dcas=["VOCALS"], channels=["Vocal Mic"])
+        self.assertEqual([x.name for x in t], ["Vocal Mic", "Vox 2", "Vox 3", "Vox 4", "Vox 5"])
         self.assertEqual(t[0].key, ("B", 22))
         t, _ = W.Resolver(c, (src, chans, dcas)).resolve(dcas=["drums"])
         oh = [x for x in t if x.name == "Overheads"][0]
@@ -462,7 +507,7 @@ class TestResolution(unittest.TestCase):
         self.assertEqual(oh.key, ("A", 13))
 
 
-@unittest.skipUnless(HAVE_SHOW, "The Woodshed.snap not present")
+@unittest.skipUnless(HAVE_SHOW, "the full rig show file is not present")
 class TestCLI(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -502,7 +547,7 @@ class TestCLI(unittest.TestCase):
         old = sys.stdout
         sys.stdout = buf
         try:
-            rc, out = self.cli("-c", "Matt Vox", "--json")
+            rc, out = self.cli("-c", "Vocal Mic", "--json")
         finally:
             sys.stdout = old
         data = json.loads(buf.getvalue())
@@ -693,7 +738,7 @@ class TestSimAudio(unittest.TestCase):
         self.assertIn("Snare.wav matches more than one input", text)
         self.assertIn("Nothing.wav doesn't match", text)
 
-    @unittest.skipUnless(HAVE_SHOW, "The Woodshed.snap not present")
+    @unittest.skipUnless(HAVE_SHOW, "the full rig show file is not present")
     def test_cli_with_an_audio_folder(self):
         folder = os.path.join(self.tmp.name, "band")
         os.mkdir(folder)

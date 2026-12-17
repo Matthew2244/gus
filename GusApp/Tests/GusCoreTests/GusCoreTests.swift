@@ -114,21 +114,21 @@ final class LineParserTests: XCTestCase {
 
 final class CommandTests: XCTestCase {
     func testRunArguments() {
-        let o = RunOptions(target: .section("VOCALS"), show: "The Woodshed", practice: true,
+        let o = RunOptions(target: .section("VOCALS"), show: "Studio - Band, full rig", practice: true,
                            dryRun: true, oneAtATime: true, listenSeconds: 8)
-        XCTAssertEqual(GusCommand.run(o), ["--dca", "VOCALS", "--show", "The Woodshed", "--simulate",
+        XCTAssertEqual(GusCommand.run(o), ["--dca", "VOCALS", "--show", "Studio - Band, full rig", "--simulate",
                                            "--dry-run", "--each", "--listen", "8", "--quiet"])
     }
 
     func testRealRunEverything() {
-        let o = RunOptions(target: .everything, show: "Swing Shift")
-        XCTAssertEqual(GusCommand.run(o), ["--all", "--show", "Swing Shift", "--listen", "8", "--quiet"])
+        let o = RunOptions(target: .everything, show: "Studio - Big band")
+        XCTAssertEqual(GusCommand.run(o), ["--all", "--show", "Studio - Big band", "--listen", "8", "--quiet"])
     }
 
     func testOtherJobsAreQuiet() {
-        let o = RunOptions(target: .channel("Matt Vox"), show: "The Lab", practice: true)
-        XCTAssertEqual(GusCommand.status(o), ["--channel", "Matt Vox", "--show", "The Lab", "--simulate", "--status", "--quiet"])
-        XCTAssertEqual(GusCommand.undo(o), ["--show", "The Lab", "--simulate", "--undo", "--quiet"])
+        let o = RunOptions(target: .channel("Matt Vox"), show: "Studio - Band, full rig, recording", practice: true)
+        XCTAssertEqual(GusCommand.status(o), ["--channel", "Matt Vox", "--show", "Studio - Band, full rig, recording", "--simulate", "--status", "--quiet"])
+        XCTAssertEqual(GusCommand.undo(o), ["--show", "Studio - Band, full rig, recording", "--simulate", "--undo", "--quiet"])
         XCTAssertEqual(GusCommand.setHost(" 10.0.0.5 "), ["--set-host", "10.0.0.5", "--quiet"])
         XCTAssertEqual(GusCommand.discover(), ["--discover", "--quiet"])
     }
@@ -159,6 +159,21 @@ final class ShowLibraryTests: XCTestCase {
         XCTAssertEqual(c.channels.map(\.name), ["Kick In", "Kick Out", "Tom", "tom"])
         // Duplicate names go to the CLI by number so they can't be ambiguous.
         XCTAssertEqual(c.channels.map(\.argument), ["Kick In", "Kick Out", "4", "5"])
+    }
+
+    func testMatchesFullOrPartialNames() {
+        let names = ["Studio - Band, core rig", "Studio - Band, core rig, Deluxe", "Studio - Band, full rig",
+                     "Studio - Band, full rig, Deluxe", "Studio - Band, full rig, horn night",
+                     "Studio - Band, full rig, recording", "Studio - Big band", "Tour - Full band",
+                     "Tour - Full band, Golden reset", "Tour - Organ Trio", "Tour - Quartet Organ & Stack"]
+        XCTAssertEqual(ShowLibrary.match("Studio - Band, full rig, Deluxe", in: names), "Studio - Band, full rig, Deluxe")
+        XCTAssertEqual(ShowLibrary.match("full rig", in: names), "Studio - Band, full rig")
+        XCTAssertEqual(ShowLibrary.match("Full Rig", in: names), "Studio - Band, full rig")
+        XCTAssertEqual(ShowLibrary.match("core rig deluxe", in: names), "Studio - Band, core rig, Deluxe")
+        XCTAssertEqual(ShowLibrary.match("tour full band", in: names), "Tour - Full band")
+        XCTAssertEqual(ShowLibrary.match("big band", in: names), "Studio - Big band")
+        XCTAssertNil(ShowLibrary.match("organ", in: names), "two tour shows have an organ")
+        XCTAssertNil(ShowLibrary.match("nothing like this", in: names))
     }
 
     func testBadDataIsEmpty() {
