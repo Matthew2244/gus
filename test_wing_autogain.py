@@ -830,7 +830,8 @@ class TestSimAudio(unittest.TestCase):
         text = "\n".join(out)
         self.assertEqual(rc, 0, text)
         self.assertRegex(text, r"Kick In: peaks were minus 3\d\. Raised gain .* Now peaking around minus (9|10|11)\.")
-        self.assertRegex(text, r"Rhodes: peaks were minus 3\d\. Raised gain .* Now peaking around minus (9|10|11)\.")
+        # a Rhodes is a piano now: it aims for minus 12, not the keys' minus 10
+        self.assertRegex(text, r"Rhodes: peaks were minus 3\d\. Raised gain .* Now peaking around minus (11|12|13)\.")
 
     def test_sim_audio_needs_simulate(self):
         with self.assertRaises(SystemExit):
@@ -934,6 +935,100 @@ class TestRealSignals(unittest.TestCase):
                     self.assertIn(r.outcome, ("raised", "lowered", "held"), (start, lines))
                     self.assertLessEqual(abs(r.last.peak - tgt), W.TOLERANCE_DB, (start, r.t.name, lines))
                     self.assertFalse(r.last.clipped, (start, lines))
+
+
+class TestSecondRealRound(unittest.TestCase):
+    """Regressions from the second real-audio round (2026-12-17): 33 recordings, every source family,
+    each started too low, about right and clipping at 12 places in the song. Synthetic signals only."""
+
+    R = (-3.0, 45.5, 0.5)
+
+    def sim(self, blocks, gain, name, grp="B", n=22):
+        src = {(grp, n): {"name": name, "mode": "M", "g": gain, "vph": False}}
+        return W.SimConsole(W.SimModel(src, {(grp, n): block_feed(blocks)}), [], {})
+
+    # --- hum and hiss with nothing playing are not raised ---
+    def test_steady_hum_is_noise_not_a_source(self):
+        m = W.analyze([-45.0] * 160)
+        self.assertTrue(m.enough)
+        self.assertTrue(m.steady_noise)
+        d = W.decide(m, 35.0, self.R, -12.0)
+        self.assertEqual(d.action, "noise")
+        self.assertEqual(d.new, 35.0)
+
+    def test_hiss_near_the_silence_line_is_noise(self):
+        rnd = _random.Random(3)
+        fr = [-48.5 + rnd.uniform(-1.6, 1.6) for _ in range(160)]     # pink hiss spread about 3 dB
+        self.assertEqual(W.decide(W.analyze(fr), 35.0, self.R, -10.0).action, "noise")
+
+    def test_loud_steady_sound_is_still_a_source(self):
+        # a test tone or a held pad at a usable level is set like anything else
+        d = W.decide(W.analyze([-30.0] * 160), 0.0, self.R, -10.0)
+        self.assertEqual(d.action, "raise")
+
+    def test_quiet_real_playing_is_never_noise(self):
+        # a held horn note just above the silence line, with its breaths: the pauses keep the spread wide
+        fr = phrase_windows([-47, -47, -48, -47, -47, -48, -47, -47])
+        for i in range(0, 160, 20):
+            fr[i:i + 4] = [-80.0] * 4
+        self.assertFalse(W.analyze(fr).steady_noise)
+        self.assertFalse(W.analyze(frames_at(-48)).steady_noise)
+
+    def test_noise_run_changes_nothing_and_says_why(self):
+        c = self.sim([-81.0] * 200, 35.0, "Vocal Mic")            # hum: -46 at this gain
+        res, lines, log = run(c, [W.Target("B", 22, "Vocal Mic")])
+        self.assertEqual(res[0].outcome, "noise")
+        self.assertEqual(c.model.writes, [])
+        self.assertIn("steady hum or hiss", lines[-1])
+        self.assertIn("WARNING", lines[-1])
+        self.assertIn("hum or hiss", W.explain(res[0], quick_opts()))
+
+    # --- a rest on the check pass doesn't strand a capped raise ---
+    def test_quiet_check_pass_after_a_capped_raise_finishes_the_job(self):
+        # plays at -45 for one listen, then rests: before, Gus stopped 12 dB up and 21 short
+        blocks = phrase_windows([-45]) + [-128.0] * 60
+        c = self.sim(blocks, 0.0, "Vocal Mic")
+        res, lines, log = run(c, [W.Target("B", 22, "Vocal Mic")])
+        steps = [(x["old"], x["new"]) for x in log if x["kind"] == "change"]
+        self.assertEqual(steps[0], (0.0, 12.0))
+        self.assertGreaterEqual(res[0].gain, 31.0)
+        self.assertLessEqual(res[0].gain, 33.0)                  # -45 + 33 = -12
+        self.assertTrue(all(b - a <= 12.0 for a, b in steps), steps)
+        self.assertIn("from what I heard before", lines[-1])
+
+    def test_quiet_check_pass_after_lowering_a_clip_still_stops(self):
+        # the true level of a clipped input is unknown, so a rest after lowering stops there
+        blocks = [0.0 if i % 5 == 0 else -6.0 for i in range(20)] + [-128.0] * 60
+        c = self.sim(blocks, 30.0, "Vocal Mic")
+        res, lines, log = run(c, [W.Target("B", 22, "Vocal Mic")])
+        self.assertEqual(len([x for x in log if x["kind"] == "change"]), 1)
+        self.assertIn("couldn't confirm it", lines[-1])
+
+    # --- pianos aim lower than steady keys ---
+    def test_piano_family(self):
+        self.assertEqual(W.PRESETS["piano"][0], -12.0)
+        for name, dcas, want in (("Rhodes", ["KEYS"], "piano"), ("Piano", ["KEYS"], "piano"),
+                                 ("Piano Mics", ["KEYS"], "piano"), ("Wurli", [], "piano"),
+                                 ("Organ DI", ["ORGAN"], "line"), ("Montage", ["KEYS"], "line"),
+                                 ("Upright", ["BASS"], "instrument"), ("Keys", [], "line")):
+            self.assertEqual(W.guess_preset(name, dcas), want, name)
+        self.assertEqual(W.PRESET_SAID["piano"], "a piano or Rhodes")
+
+    # --- float WAVs (REAPER's default render) ---
+    def test_float_wav_is_not_read_as_integers(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "f.wav")
+            data = b"".join(struct.pack("<f", 0.25 * _math.sin(i / 5.0)) for i in range(8000))
+            hdr = (b"RIFF" + struct.pack("<I", 36 + len(data)) + b"WAVEfmt "
+                   + struct.pack("<IHHIIHH", 16, 3, 1, 8000, 32000, 4, 32)
+                   + b"data" + struct.pack("<I", len(data)))
+            with open(p, "wb") as f:
+                f.write(hdr + data)
+            try:
+                peaks = W.wav_block_peaks(p)
+            except (W.AudioError, _wave.Error):
+                return                                      # refused: load_audio sends it to ffmpeg
+            self.fail("a float WAV was read as integers: %r" % max(peaks[0]))
 
 
 # ---------------------------------------------------------------------------

@@ -40,6 +40,15 @@ That turned up four things, now fixed:
 
 The 8-second listen, the 12 dB step, the 2 dB window and the other targets held up, so they stayed. The regression tests make their own short drum, voice and keys signals, so no audio is stored here.
 
+A second round, in December 2026, covered every kind of source: kick, snares, toms, hi-hat, overheads, bongos, congas, timbale and percussion overheads, bass DI and amp, guitar amp and DI, organ, Leslie, Rhodes, stage piano, miked piano, vocals, trumpet, alto and tenor sax, trombone, upright bass, strings, room mics and a talkback mic. That's 33 recordings, each started too low, about right and clipping at 12 places in the song, plus a vocal with hiss under it, a vocal with drum bleed, silence, and an input with nothing plugged in. It found four things, now fixed:
+
+- An input with nothing playing but hum or hiss was raised, sometimes all the way to the top. A steady low level is now called noise: Gus leaves the gain alone and says to check the cable. No real playing in the 33 recordings was mistaken for noise.
+- When a part rested right after a big raise, Gus stopped part way, often 8 dB short or more. Now he finishes from what he heard before and says to check it again.
+- Pianos and Rhodes are played with touch, and their loudest notes clipped the preamp in about half the runs at the keys target. They now have their own target, minus 12. Organ, synths and other keys stay at minus 10.
+- Newer versions of Python read 32-bit float WAV files, the kind REAPER renders by default, as if they were whole numbers, so the pretend WING heard them at the wrong level. Gus now converts them first.
+
+Overall, Gus landed within 3 dB of the right gain in 78 percent of runs, up from 76. Most of the rest come from the music itself: a conga part that's 12 dB louder in the last chorus than in the verse, or toms that are mostly bleed. Gus sets the level for what he hears, so have each player play their loudest part while he listens.
+
 ## Status
 
 Tested against a simulator and a fake WING built from the official WING remote protocol document. It has not been tested on a real console yet. Check the meter mapping first with `wing-autogain --probe A`.

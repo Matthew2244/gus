@@ -118,6 +118,13 @@ CLIP_DB = -0.5           # at/above this, call it clipping
 MIN_ACTIVE_FRAMES = 6    # ~0.3 s of real signal at 20 frames/s
 MIN_ACTIVE_FRACTION = 0.10
 MIN_BURSTS = 4           # ... or this many separate bursts (sparse hits)
+# Hum or hiss with nothing playing (an unplugged cable, a dead DI, a faulty lead) is a steady level:
+# its meter frames sit within about 3 dB of each other, where a voice or an instrument moves 4 to 50.
+# Measured 2026-12-17 on 33 real recordings (8-second windows, every frame): the steadiest real playing, a long
+# held sax note, spread 3.8 dB; mains hum 0, pink hiss 3.0 to 3.3. A steady, low signal is noise,
+# and Gus doesn't raise noise.
+STEADY_SPREAD_DB = 3.5   # 5th to 95th percentile of the active frames
+NOISE_MAX_DB = -35.0     # steady AND below this = noise; louder steady sound (a held pad, a test tone) is a source
 POOL_PASSES = True       # judge check passes on every pass heard so far
 NF_MIN_CHANGE = 6.0      # "level didn't follow the gain": only judged past this much change
 NF_FRACTION = 1.0 / 3    # ... and only when the level moved less than this share of it
@@ -135,6 +142,7 @@ PRESETS = {
     "perc":       (-12.0, "hand percussion"),
     "horns":      (-12.0, "brass and reeds; loud and dynamic"),
     "line":       (-10.0, "keys, DI, playback; steady line level"),
+    "piano":      (-12.0, "piano, Rhodes and other keys played with touch; louder notes jump out"),
     "instrument": (-10.0, "guitar and bass, mic or DI"),
     "room":       (-14.0, "room and ambience mics; pick up the whole band"),
     "default":    (-12.0, "anything else"),
@@ -162,6 +170,12 @@ PRESET_WORDS[0:0] = [
     ("room", r"str pair|str room|^(?!.*choir).*\bpair\b"),
 ]
 PRESET_WORDS.insert(3, ("vocal", r"matt mic"))
+# Pianos and electric pianos are played with touch: on real multitracks (2026-12-17) a Rhodes and a
+# stage piano peaked 6 to 10 dB above their usual playing level, and at the keys target of minus 10
+# the loudest notes clipped the preamp in about half the runs. Placed before "line", after "instrument"
+# so "upright" (a bass) and "bass" stay instruments.
+PRESET_WORDS.insert(PRESET_WORDS.index(next(x for x in PRESET_WORDS if x[0] == "line")),
+                    ("piano", r"piano|rhodes|wurli|\bep\b|e\.? ?piano|cp ?\d|grand"))
 PRESET_WORDS.append(("line", r"click|nord|spd|laptop|phone|apps|ear candy|ref mix|cue\b"))
 PRESET_WORDS.append(("instrument", r"acoustic|upright"))
 
@@ -177,7 +191,7 @@ DCA_WORDS = [
     ("line", r"organ|key|piano|track|sweeten"),
     ("instrument", r"guitar|bass|vln|viola|str|cello"),
 ]
-KEEP_NAME = ("toms", "drums", "perc", "speech", "room")   # a name this specific beats its DCA
+KEEP_NAME = ("toms", "drums", "perc", "speech", "room", "piano")   # a name this specific beats its DCA
 
 
 def guess_preset(name, dca_names=()):
@@ -199,7 +213,8 @@ def guess_preset(name, dca_names=()):
 
 PRESET_SAID = {"vocal": "a singer", "speech": "a talking mic", "drums": "a kick, snare or cymbal mic",
                "toms": "a tom", "perc": "hand percussion", "horns": "a horn", "line": "keys or a DI",
-               "instrument": "a guitar, bass or string", "room": "a room mic", "default": "this kind of source"}
+               "instrument": "a guitar, bass or string", "room": "a room mic", "piano": "a piano or Rhodes",
+               "default": "this kind of source"}
 
 
 def explain(r, opts):
@@ -217,6 +232,9 @@ def explain(r, opts):
     if oc == "silent":
         return ("Nothing came in on %s. Check the cable and the jack, and that they were playing. "
                 "The gain stays at %s." % (name, say_num(r.start_gain, True)))
+    if oc == "noise":
+        return ("Only a steady hum or hiss came in on %s, nobody playing, so the gain stays at %s. "
+                "Check the cable and the jack." % (name, say_num(r.start_gain, True)))
     if oc == "weak":
         return "%s gave only a blip, not enough to judge. Have them play the whole time and check again." % name
     d0 = r.decisions[0]
@@ -432,6 +450,13 @@ class Measurement:
         else:
             self.avg = None
         self.clip_frames = sum(1 for f in self.frames if f >= CLIP_DB)
+        # over every frame, not just the active ones: a quiet voice just above the silence line shows
+        # only its loudest moments there, which look steady, but its pauses sit far below
+        if len(active) >= 2:
+            srt = sorted(self.frames)
+            self.spread = srt[int(0.95 * (n - 1))] - srt[int(0.05 * (n - 1))]
+        else:
+            self.spread = None
         # separate bursts of signal: a snare groove is many short ones, a
         # bump or a cough is one or two
         self.bursts = sum(1 for i, f in enumerate(self.frames)
@@ -459,6 +484,13 @@ class Measurement:
     @property
     def clipped(self):
         return self.clip_frames > 0
+
+    @property
+    def steady_noise(self):
+        """Nothing but a steady low level the whole time: hum or hiss, not someone playing."""
+        return (self.count > 0 and not self.clipped and self.spread is not None
+                and self.enough and self.spread < STEADY_SPREAD_DB
+                and self.peak < NOISE_MAX_DB)
 
 
 def analyze(frames):
@@ -520,6 +552,8 @@ def decide(meas, gain, rng, target_peak, max_step=12.0, tolerance=TOLERANCE_DB,
         wanted = min(target_peak - meas.peak, -6.0)
     elif meas.silent or not meas.enough:
         return Decision("silent" if meas.silent else "weak", gain)
+    elif meas.steady_noise:
+        return Decision("noise", gain)
     else:
         wanted = target_peak - meas.peak
         if abs(wanted) <= tolerance:
@@ -980,7 +1014,7 @@ class WingConsole:
 # ---------------------------------------------------------------------------
 SIM_LEVELS = {   # peak dBFS at 0 dB gain, by preset
     "vocal": -40.0, "speech": -44.0, "drums": -24.0, "toms": -26.0, "perc": -30.0,
-    "horns": -30.0, "line": -14.0, "instrument": -22.0, "room": -46.0,
+    "horns": -30.0, "line": -14.0, "piano": -16.0, "instrument": -22.0, "room": -46.0,
     "default": -34.0,
 }
 
@@ -1139,6 +1173,10 @@ def wav_block_peaks(path, block_s=METER_FRAME_S, max_seconds=SIM_AUDIO_MAX_S):
     """Per-channel lists of block peaks in dBFS, one per meter frame."""
     with wave.open(path, "rb") as w:
         nch, width, rate = w.getnchannels(), w.getsampwidth(), w.getframerate()
+        # Python 3.12+ opens float WAVs too (REAPER's default render format); their samples are not
+        # integers, so read as int32 they come out wrong. ffmpeg converts them instead.
+        if getattr(w, "getformat", lambda: 1)() == getattr(wave, "WAVE_FORMAT_IEEE_FLOAT", 3):
+            raise AudioError("float WAV")
         if width not in (2, 3, 4):
             raise AudioError("%d-bit audio" % (8 * width))
         per = max(1, int(round(rate * block_s)))
@@ -1714,7 +1752,7 @@ class Result:
         d0 = self.decisions[0] if self.decisions else None
         if d0 is None:
             return "error"
-        if d0.action in ("silent", "weak", "nodata"):
+        if d0.action in ("silent", "weak", "nodata", "noise"):
             return d0.action
         moved = round(self.gain - self.start_gain, 3)
         if moved > 0:
@@ -1859,11 +1897,28 @@ def _run_group(console, group, opts, log, run_id, host, out, speaker, voice):
                        max_step=opts.get("max_step", 12.0),
                        tolerance=opts.get("tolerance", TOLERANCE_DB),
                        max_gain=opts.get("max_gain"))
-            if p > 0 and d.action in ("silent", "weak", "nodata"):
-                # it played on the first pass; stopped now. Keep what we did.
-                r.warnings.append("it went quiet on the check pass, so I couldn't confirm it")
-                r.final_measured = False
-                continue
+            if p > 0 and d.action in ("silent", "weak", "nodata", "noise"):
+                prev = r.decisions[-1] if r.decisions else None
+                if (d.action in ("silent", "weak") and prev is not None and prev.capped
+                        and prev.action == "raise" and r.ref is not None and r.heard):
+                    # It played on the first pass and stopped on the check (a rest in the part). The
+                    # last step was capped, so it's still short of the target: finish from what was
+                    # heard before, moved to today's gain, rather than stop part way.
+                    pooled = Measurement([f + r.gain for f in r.heard])
+                    d2 = decide(pooled, r.gain, r.rng, target_peak_for(r.t, opts.get("target")),
+                                max_step=opts.get("max_step", 12.0),
+                                tolerance=opts.get("tolerance", TOLERANCE_DB),
+                                max_gain=opts.get("max_gain"))
+                    if d2.action == "raise":
+                        r.warnings.append("it went quiet on the check pass, so the last step is from "
+                                          "what I heard before; check it again while they play")
+                        r.last = pooled
+                        d = d2
+                if d.action != "raise":
+                    # it played on the first pass; stopped now. Keep what we did.
+                    r.warnings.append("it went quiet on the check pass, so I couldn't confirm it")
+                    r.final_measured = False
+                    continue
             r.decisions.append(d)
             if d.change and not opts.get("dry_run"):
                 old = r.gain
@@ -1921,6 +1976,10 @@ def describe(r, opts, voice):
     if oc == "silent":
         return voice.join("%s: WARNING, no signal heard. Gain left at %s." % (
             name, say_num(r.start_gain, True)), voice.flavour("silent", seed))
+    if oc == "noise":
+        return ("%s: WARNING, only a steady hum or hiss, peaking at %s, nobody playing. Gain left at %s. "
+                "Check the cable and the jack, then try again while they play." % (
+                    name, say_num(first.peak), say_num(r.start_gain, True)))
     if oc == "weak":
         return voice.join(
             "%s: WARNING, only a blip of signal, peaking at %s. Not enough to judge, "
@@ -2006,11 +2065,11 @@ def summary(results, opts, voice):
     c = {}
     for r in results:
         c[r.outcome] = c.get(r.outcome, 0) + 1
-    warn = sum(1 for r in results if r.outcome in ("silent", "weak", "nodata", "error")
+    warn = sum(1 for r in results if r.outcome in ("silent", "weak", "nodata", "noise", "error")
                or r.limit or r.not_following or (r.last and r.last.clipped))
     bits = []
     verbs = [("raised", "raised"), ("lowered", "lowered"), ("held", "already right"),
-             ("silent", "silent"), ("weak", "too quiet to judge"),
+             ("silent", "silent"), ("noise", "only hum or hiss"), ("weak", "too quiet to judge"),
              ("nodata", "no meter data"), ("error", "failed")]
     if opts.get("dry_run"):
         would = sum(1 for r in results if r.decisions and r.decisions[0].change)
@@ -2374,7 +2433,7 @@ def main(argv=None, out=None):
             out(line)
         speaker.say(line)
         speaker.finish()
-        bad = any(r.outcome in ("silent", "weak", "nodata", "error") or r.limit
+        bad = any(r.outcome in ("silent", "weak", "nodata", "noise", "error") or r.limit
                   or r.not_following for r in results)
         return 1 if bad else 0
     except ConsoleError as e:
