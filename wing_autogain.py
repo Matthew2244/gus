@@ -2264,6 +2264,7 @@ def main(argv=None, out=None):
                               "inputs": [{"name": r.t.name, "source": "%s%d" % r.t.key,
                                           "stereo": r.t.stereo, "outcome": r.outcome,
                                           "gain_before": r.start_gain, "gain_after": r.gain,
+                                          "gain_would": getattr(r, "gain_would", None),
                                           "peak_before": r.first.peak if r.first else None,
                                           "peak_after": r.last.peak if r.last else None,
                                           "limit": r.limit} for r in results]}, indent=1))

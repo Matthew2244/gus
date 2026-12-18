@@ -553,6 +553,22 @@ class TestCLI(unittest.TestCase):
         data = json.loads(buf.getvalue())
         self.assertEqual(data["inputs"][0]["source"], "B22")
         self.assertEqual(data["inputs"][0]["outcome"], "raised")
+        self.assertIsNone(data["inputs"][0]["gain_would"])
+
+    def test_json_dry_run_says_what_it_would_set(self):
+        # a voice assistant reads the proposal and sets it after a spoken yes, without a second listen
+        buf = io.StringIO()
+        old = sys.stdout
+        sys.stdout = buf
+        try:
+            rc, out = self.cli("-c", "Vocal Mic", "--json", "--dry-run")
+        finally:
+            sys.stdout = old
+        data = json.loads(buf.getvalue())
+        r = data["inputs"][0]
+        self.assertTrue(data["dry_run"])
+        self.assertEqual(r["gain_after"], r["gain_before"])
+        self.assertGreater(r["gain_would"], r["gain_before"])
 
 
 # ---------------------------------------------------------------------------
