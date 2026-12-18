@@ -997,12 +997,25 @@ class TestSecondRealRound(unittest.TestCase):
         self.assertIn("from what I heard before", lines[-1])
 
     def test_quiet_check_pass_after_lowering_a_clip_still_stops(self):
-        # the true level of a clipped input is unknown, so a rest after lowering stops there
+        # a step down that wasn't capped: a rest on the check pass stops there
+        blocks = [-30.0 if i % 5 == 0 else -40.0 for i in range(20)] + [-128.0] * 60
+        c = self.sim(blocks, 30.0, "Vocal Mic")
+        res, lines, log = run(c, [W.Target("B", 22, "Vocal Mic")], max_step=18.0)
+        self.assertEqual(len([x for x in log if x["kind"] == "change"]), 1)
+        self.assertIn("couldn't confirm it", lines[-1])
+
+    def test_quiet_check_pass_after_a_capped_step_down_finishes_it(self):
+        # (2026-12-18) every frame clipped, so it's far over and 12 dB down isn't all of it (it was
+        # stranded there before), then a rest: coming down
+        # the rest of the way is the safe direction, so Gus finishes it and says to check again
         blocks = [0.0 if i % 5 == 0 else -6.0 for i in range(20)] + [-128.0] * 60
         c = self.sim(blocks, 30.0, "Vocal Mic")
         res, lines, log = run(c, [W.Target("B", 22, "Vocal Mic")])
-        self.assertEqual(len([x for x in log if x["kind"] == "change"]), 1)
-        self.assertIn("couldn't confirm it", lines[-1])
+        steps = [(x["old"], x["new"]) for x in log if x["kind"] == "change"]
+        self.assertEqual(steps[0], (30.0, 18.0))
+        self.assertEqual(len(steps), 2)
+        self.assertLess(steps[1][1], steps[1][0])                # the second step is down too
+        self.assertIn("from how hard it clipped", lines[-1])
 
     # --- pianos aim lower than steady keys ---
     def test_piano_family(self):
@@ -1268,6 +1281,47 @@ class TestRealProtocolAgainstFakeWing(unittest.TestCase):
         self.assertIn("No answer from the WING", str(cm.exception))
         dead.close()
 
+
+
+class TestThirdRealRound(unittest.TestCase):
+    """2026-12-18: pooled peak, how hard a clip really was, closer aim on the check passes."""
+
+    def test_pooled_peak_sits_between_the_loudest_and_the_average(self):
+        self.assertEqual(W.pooled_peak([-12.0]), -12.0)
+        self.assertEqual(W.pooled_peak([-12.0, -12.0, -12.0]), -12.0)
+        p = W.pooled_peak([-10.0, -14.0, -14.0])
+        self.assertLess(p, -10.0)
+        self.assertGreater(p, -12.5)
+
+    def test_clip_overshoot_follows_the_crest_factor(self):
+        # the same share of clipped frames means more for a snare than for a sax
+        self.assertGreater(W.clip_overshoot(0.08, "drums"), W.clip_overshoot(0.08, "horns"))
+        for fam in ("drums", "horns", "vocal", "line"):
+            xs = [W.clip_overshoot(f / 20.0, fam) for f in range(21)]
+            self.assertEqual(xs, sorted(xs), fam)              # more clipping, never a smaller guess
+            self.assertLessEqual(max(xs), 14.0)
+        self.assertEqual(W.clip_overshoot(0.0, "vocal"), 0.5)
+
+    def test_clipped_decision_uses_the_estimate_but_always_comes_down_6(self):
+        rng = W.DOC_GAIN_RANGE
+        light = W.Measurement([0.0] + [-20.0] * 99)            # one clipped frame in a hundred
+        heavy = W.Measurement([0.0] * 30 + [-6.0] * 70)        # a third of them
+        d = W.decide(light, 30.0, rng, -6.0, preset="vocal")
+        self.assertLessEqual(d.new, 24.0)                      # at least 6
+        self.assertGreaterEqual(d.new, 23.0)                   # a single clipped frame: barely over
+        d = W.decide(heavy, 30.0, rng, -12.0, max_step=18.0, preset="drums")
+        self.assertEqual(d.new, 12.0)                          # well over 0: the full 18 dB step
+        # no family given: the old rule, aim from 0 dBFS
+        self.assertEqual(W.decide(heavy, 30.0, rng, -12.0, max_step=18.0).new, 18.0)
+
+    def test_check_passes_aim_closer_than_the_first(self):
+        self.assertLess(W.CHECK_TOLERANCE_DB, W.TOLERANCE_DB)
+
+    def test_safety_rules_unchanged(self):
+        m = W.Measurement([-40.0 - (i % 7) * 3 for i in range(100)])
+        d = W.decide(m, 0.0, W.DOC_GAIN_RANGE, 0.0, max_step=40.0, preset="vocal")
+        self.assertLessEqual(d.new - d.old, W.HARD_MAX_STEP)
+        self.assertLessEqual(d.expected_peak, W.HARD_TARGET_CEILING)
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

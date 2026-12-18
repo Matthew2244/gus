@@ -47,7 +47,19 @@ A second round, in December 2026, covered every kind of source: kick, snares, to
 - Pianos and Rhodes are played with touch, and their loudest notes clipped the preamp in about half the runs at the keys target. They now have their own target, minus 12. Organ, synths and other keys stay at minus 10.
 - Newer versions of Python read 32-bit float WAV files, the kind REAPER renders by default, as if they were whole numbers, so the pretend WING heard them at the wrong level. Gus now converts them first.
 
-Overall, Gus landed within 3 dB of the right gain in 78 percent of runs, up from 76. Most of the rest come from the music itself: a conga part that's 12 dB louder in the last chorus than in the verse, or toms that are mostly bleed. Gus sets the level for what he hears, so have each player play their loudest part while he listens.
+Overall, Gus landed within 3 dB of the right gain in 78 percent of runs, up from 76.
+
+A third round, the same day, looked at where the other 22 percent went. Most misses were a few dB low, and most of those were vocals, strings and keys. Three things changed:
+
+- Each check pass judged on the single loudest moment of everything heard so far. Twenty four seconds of music nearly always has a louder moment than a typical eight, so every check nudged the gain down, and vocals ended 3 to 4 dB low. Now Gus takes each pass's peak and settles halfway between the loudest and their average. If the level isn't following the gain, he still goes by the loudest, so he stops raising.
+- The check passes aim within 1 dB of the target instead of 2. They are judged on more listening, so they can aim closer. The first pass keeps the 2 dB window, so a source that's about right is left alone.
+- A clipped meter can't say how loud the signal really is, so Gus came down a fixed amount and measured again. Now he also counts how much of the time it clipped and allows for the kind of source. A snare or conga is sharp hits, so a few clipped readings already mean it's well over. A horn, bowed strings or an organ hold their level, so they clip for a long stretch while only a little over. A clipped input still comes down at least 6 dB. If the part rests right after a capped step down, he finishes coming down instead of stopping part way, and says to check it again.
+
+Over the same 1,224 runs, within 3 dB went from 953 (78 percent) to 998 (82 percent). Vocals went from 68 to 81 percent, horns from 77 to 82, guitars, basses and strings from 84 to 88, percussion from 75 to 79 and pianos from 67 to 72. Inputs started clipping went from 73 to 80 percent. Songs whose loudest moment would clip at the gain Gus chose went from 30 runs to 29. Started 26 dB too hot, a case outside the main set, he landed within 3 dB in 330 of 408 runs, up from 302. Two room mics now land just past the line, 3.5 dB hot, in six more runs than before. Toms stayed at 67 percent and drums at about 88.
+
+The rest still come mostly from the music itself: a conga part that's 12 dB louder in the last chorus than in the verse, or toms that are mostly bleed. Gus sets the level for what he hears, so have each player play their loudest part while he listens.
+
+`tools/real_eval.py` runs this test on any set of recordings: give it a list of files, the channel each one plays on, and a sensible gain for it. It never plays anything and never talks to a console.
 
 ## Status
 

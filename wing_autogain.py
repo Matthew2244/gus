@@ -148,6 +148,27 @@ PRESETS = {
     "default":    (-12.0, "anything else"),
 }
 TOLERANCE_DB = 2.0
+CHECK_TOLERANCE_DB = 1.0   # on the check passes, judged on everything heard so far (2026-12-18)
+
+# How far past 0 dBFS a clipped source really goes, from the share of its active meter frames that clipped.
+# The share depends on the source's crest factor: a snare or conga is all sharp hits, so even 3 percent
+# clipped frames means it is well over; a horn, a bowed string or an organ holds its level, so a third of
+# its frames can clip while it is only a few dB over. Measured on real multitracks (2026-12-17, every
+# family, overshoot 1 to 16 dB) and rounded. A clipped input still always comes down at least 6 dB.
+SPIKY = ("drums", "toms", "perc", "default")
+CLIP_OVER_SPIKY = ((0.0, 0.5), (0.01, 1.0), (0.03, 3.0), (0.06, 6.0), (0.12, 10.0), (0.25, 14.0))
+CLIP_OVER_HELD = ((0.0, 0.5), (0.03, 1.0), (0.10, 3.0), (0.35, 6.0), (0.60, 10.0), (0.85, 14.0))
+
+
+def clip_overshoot(fraction, preset):
+    """dB over full scale a clipped source probably reaches (see CLIP_OVER_*)."""
+    tab = CLIP_OVER_SPIKY if preset in SPIKY else CLIP_OVER_HELD
+    if fraction <= tab[0][0]:
+        return tab[0][1]
+    for (x0, y0), (x1, y1) in zip(tab, tab[1:]):
+        if fraction <= x1:
+            return y0 + (y1 - y0) * (fraction - x0) / (x1 - x0)
+    return tab[-1][1]
 
 PRESET_WORDS = [
     ("speech", r"talk|speech|spoken|\bmc\b|host|announce|pastor|preach"),
@@ -485,6 +506,12 @@ class Measurement:
     def clipped(self):
         return self.clip_frames > 0
 
+    def true_peak(self, preset=None):
+        """The peak, or for a clipped reading an estimate of how far over it really went."""
+        if not self.clipped or preset is None:
+            return self.peak
+        return max(self.peak, clip_overshoot(self.clip_frames / max(1, self.active), preset))
+
     @property
     def steady_noise(self):
         """Nothing but a steady low level the whole time: hum or hiss, not someone playing."""
@@ -537,7 +564,7 @@ def quantize_floor(x, lo, step):
 
 
 def decide(meas, gain, rng, target_peak, max_step=12.0, tolerance=TOLERANCE_DB,
-           max_gain=None):
+           max_gain=None, preset=None):
     lo, hi, step = rng
     if max_gain is not None:
         hi = min(hi, max_gain)
@@ -549,7 +576,7 @@ def decide(meas, gain, rng, target_peak, max_step=12.0, tolerance=TOLERANCE_DB,
     if meas.clipped:
         # True level is unknown above the clip point, so drop at least 6 dB
         # and re-measure.
-        wanted = min(target_peak - meas.peak, -6.0)
+        wanted = min(target_peak - meas.true_peak(preset), -6.0)
     elif meas.silent or not meas.enough:
         return Decision("silent" if meas.silent else "weak", gain)
     elif meas.steady_noise:
@@ -1733,6 +1760,7 @@ class Result:
         self.last = None         # judged on everything heard (see POOL_PASSES)
         self.last_raw = None     # just the latest pass
         self.heard = []          # frames from every pass, minus the gain they had
+        self.pass_peaks = []     # (peak minus the gain it had, clipped?) of each pass with signal
         self.ref = None          # (peak, gain) of the first clean pass
         self.checks = []         # (level move, gain move) of later clean passes
         self.start_gain = None
@@ -1785,6 +1813,31 @@ def measure_targets(console, targets, seconds):
         ms = [analyze(frames.get(k, [])) for k in t.keys()]
         out[t.key] = merge_stereo(ms) if t.stereo else ms[0]
     return out
+
+
+def pooled_peak(peaks):
+    """One peak from several passes' peaks (each at the same gain). Halfway between the loudest and their
+    power average: the loudest alone always reads the 24 seconds of three passes as hotter than a typical
+    8 seconds, so every check pass nudged the gain lower (vocals and strings ended 3 to 4 dB low); the
+    average alone let more songs clip at their loudest moment. Tested on real multitracks, 2026-12-18."""
+    pk = sorted(peaks, reverse=True)
+    if len(pk) == 1:
+        return pk[0]
+    mean = 10 * math.log10(sum(10 ** (x / 10.0) for x in pk) / len(pk))
+    return (pk[0] + mean) / 2
+
+
+def pooled_measurement(r):
+    """Everything heard so far, moved to today's gain, judged on the passes' pooled peak."""
+    m = Measurement([f + r.gain for f in r.heard])
+    # a clipped pass only gives a guess at its peak: once a clean pass has been heard, judge on those
+    clean = [v for v, c in r.pass_peaks if not c]
+    pk = clean or [v for v, c in r.pass_peaks]
+    if pk and not m.clipped:
+        # if the level seems not to follow the gain, the loudest pass alone: it then reads louder than it
+        # is, and Gus stops raising, the safe side
+        m.peak = (max(pk) if r.not_following else pooled_peak(pk)) + r.gain
+    return m
 
 
 def not_following(checks):
@@ -1887,16 +1940,25 @@ def _run_group(console, group, opts, log, run_id, host, out, speaker, voice):
                 # if the level seems not to follow the gain: then it reads
                 # louder than it is, and Gus stops raising, the safe side.
                 r.heard.extend(f - r.gain for f in m.frames)
+                if m.clipped:
+                    r.pass_peaks.append((m.true_peak(r.t.preset) - r.gain, True))
+                elif m.enough:
+                    r.pass_peaks.append((m.peak - r.gain, False))
                 if p > 0 and (m.enough or m.clipped):
-                    m = Measurement([f + r.gain for f in r.heard])
+                    m = pooled_measurement(r)
             r.last = m
             r.final_measured = True
             if p == max_passes:      # measure-only confirmation pass
                 continue
+            tol = opts.get("tolerance", TOLERANCE_DB)
+            if p > 0:
+                # the check passes judge on everything heard so far, which is steadier than one
+                # 8 seconds, so they can afford to aim closer
+                tol = min(tol, CHECK_TOLERANCE_DB)
             d = decide(m, r.gain, r.rng, target_peak_for(r.t, opts.get("target")),
                        max_step=opts.get("max_step", 12.0),
-                       tolerance=opts.get("tolerance", TOLERANCE_DB),
-                       max_gain=opts.get("max_gain"))
+                       tolerance=tol,
+                       max_gain=opts.get("max_gain"), preset=r.t.preset)
             if p > 0 and d.action in ("silent", "weak", "nodata", "noise"):
                 prev = r.decisions[-1] if r.decisions else None
                 if (d.action in ("silent", "weak") and prev is not None and prev.capped
@@ -1904,17 +1966,31 @@ def _run_group(console, group, opts, log, run_id, host, out, speaker, voice):
                     # It played on the first pass and stopped on the check (a rest in the part). The
                     # last step was capped, so it's still short of the target: finish from what was
                     # heard before, moved to today's gain, rather than stop part way.
-                    pooled = Measurement([f + r.gain for f in r.heard])
+                    pooled = pooled_measurement(r)
                     d2 = decide(pooled, r.gain, r.rng, target_peak_for(r.t, opts.get("target")),
                                 max_step=opts.get("max_step", 12.0),
                                 tolerance=opts.get("tolerance", TOLERANCE_DB),
-                                max_gain=opts.get("max_gain"))
+                                max_gain=opts.get("max_gain"), preset=r.t.preset)
                     if d2.action == "raise":
                         r.warnings.append("it went quiet on the check pass, so the last step is from "
                                           "what I heard before; check it again while they play")
                         r.last = pooled
                         d = d2
-                if d.action != "raise":
+                elif (d.action in ("silent", "weak") and prev is not None and prev.capped
+                        and prev.action == "lower" and any(c for _, c in r.pass_peaks)):
+                    # It clipped, came down a capped step, and rested on the check. Coming down the rest
+                    # of the way the clipped reading asked for is the safe direction, so finish it.
+                    pooled = pooled_measurement(r)
+                    d2 = decide(pooled, r.gain, r.rng, target_peak_for(r.t, opts.get("target")),
+                                max_step=opts.get("max_step", 12.0),
+                                tolerance=opts.get("tolerance", TOLERANCE_DB),
+                                max_gain=opts.get("max_gain"), preset=r.t.preset)
+                    if d2.action == "lower":
+                        r.warnings.append("it went quiet on the check pass, so the last step down is "
+                                          "from how hard it clipped; check it again while they play")
+                        r.last = pooled
+                        d = d2
+                if d.action in ("silent", "weak", "nodata", "noise"):
                     # it played on the first pass; stopped now. Keep what we did.
                     r.warnings.append("it went quiet on the check pass, so I couldn't confirm it")
                     r.final_measured = False
