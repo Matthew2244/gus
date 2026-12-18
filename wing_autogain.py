@@ -154,12 +154,91 @@ PRESET_WORDS = [
 ]
 
 
-def guess_preset(name):
+# Names the show files use that the words above miss or get wrong without context (2026-12-17, from every
+# channel name in the WING Shows folder).
+PRESET_WORDS[0:0] = [
+    ("horns", r"\balto\b|\bbari\b|\bbone\b|\bbones\b|bass bone|\bdoubles?\b"),
+    ("speech", r"\bpanel\b|lectern|presenter|q ?& ?a|guest mic|\bpod mic|desk mic|\bremote\b"),
+    ("room", r"str pair|str room|^(?!.*choir).*\bpair\b"),
+]
+PRESET_WORDS.insert(3, ("vocal", r"matt mic"))
+PRESET_WORDS.append(("line", r"click|nord|spd|laptop|phone|apps|ear candy|ref mix|cue\b"))
+PRESET_WORDS.append(("instrument", r"acoustic|upright"))
+
+# A DCA name says what family its channels are: "Tenor 1" is a sax in SAXES and a singer in CHOIR,
+# "Organ Bass" is the organ's pedals in ORGAN, "Bass Bone" a trombone in BONES.
+DCA_WORDS = [
+    ("speech", r"speech|q ?& ?a|guest|talk"),
+    ("room", r"room|str mic|ambi"),
+    ("vocal", r"vox|vocal|singer|leads|bgv|choir|matt mic"),
+    ("horns", r"horn|sax|double|trumpet|bone|solo|brass"),
+    ("perc", r"perc"),
+    ("drums", r"drum"),
+    ("line", r"organ|key|piano|track|sweeten"),
+    ("instrument", r"guitar|bass|vln|viola|str|cello"),
+]
+KEEP_NAME = ("toms", "drums", "perc", "speech", "room")   # a name this specific beats its DCA
+
+
+def guess_preset(name, dca_names=()):
+    """The source family for a gain target, from the channel name and, when it has one, its DCA."""
     low = (name or "").lower()
+    by_name = "default"
     for preset, pat in PRESET_WORDS:
         if re.search(pat, low):
-            return preset
-    return "default"
+            by_name = preset
+            break
+    if by_name in KEEP_NAME or re.search(r"\bdi\b", low):     # a DI is a DI whatever its DCA
+        return by_name
+    for d in dca_names:
+        for preset, pat in DCA_WORDS:
+            if re.search(pat, (d or "").lower()):
+                return preset
+    return by_name
+
+
+PRESET_SAID = {"vocal": "a singer", "speech": "a talking mic", "drums": "a kick, snare or cymbal mic",
+               "toms": "a tom", "perc": "hand percussion", "horns": "a horn", "line": "keys or a DI",
+               "instrument": "a guitar, bass or string", "room": "a room mic", "default": "this kind of source"}
+
+
+def explain(r, opts):
+    """One or two plain sentences anyone can read out (a voice assistant, a helper): what came in, what a
+    source like this should peak at, and what the gain did or would do."""
+    t = r.t
+    name, dry = t.name, opts.get("dry_run")
+    tgt = target_peak_for(t, opts.get("target"))
+    kind = PRESET_SAID.get(t.preset, PRESET_SAID["default"])
+    oc = r.outcome
+    if oc == "error":
+        return "%s: the gain couldn't be set, %s." % (name, (r.error or "the console didn't answer").rstrip("."))
+    if oc == "nodata":
+        return "%s: no meters came back from the console, so the gain was left alone." % name
+    if oc == "silent":
+        return ("Nothing came in on %s. Check the cable and the jack, and that they were playing. "
+                "The gain stays at %s." % (name, say_num(r.start_gain, True)))
+    if oc == "weak":
+        return "%s gave only a blip, not enough to judge. Have them play the whole time and check again." % name
+    d0 = r.decisions[0]
+    peak = r.first.peak
+    if dry:
+        change, new = d0.change, d0.new
+    else:
+        change, new = round(r.gain - r.start_gain, 3), r.gain
+    heard = ("%s was clipping, hitting %s" if r.first.clipped else "%s peaked at %s") % (name, say_num(peak))
+    if not change:
+        if r.limit:
+            return "%s. The gain is already as far as it goes, at %s." % (heard, say_num(d0.old, True))
+        return "%s, right where %s should be. The gain stays at %s." % (heard, kind, say_num(d0.old, True))
+    up = change > 0
+    verb = ("would go up" if up else "would come down") if dry else ("went up" if up else "came down")
+    s = "%s. %s should peak around %s, so the gain %s %s, to %s." % (
+        heard, kind[0].upper() + kind[1:], say_num(tgt), verb, say_db(abs(change)), say_num(new, True))
+    if r.limit:
+        s += " That's as far as the preamp goes."
+    elif dry and getattr(d0, "capped", False):
+        s += " That's the most in one step, so check it again after."
+    return s
 
 
 # ---------------------------------------------------------------------------
@@ -1468,6 +1547,14 @@ class Resolver:
             info = self.source_info((grp, n))
         t = Target(grp, n, name or info.get("name") or None, stereo, where,
                    warnings=warnings)
+        if not where:                       # asked by input: the channel on it says what it is
+            try:
+                for c in self.chans():
+                    if c["grp"] == grp and c["n"] in (n, n + 1 if stereo else n):
+                        t.preset = guess_preset(c["name"] or t.name, self.dca_names_of(c))
+                        break
+            except (ConsoleError, OSError):
+                pass
         if info.get("mode") == "M/S":
             t.warnings.append("it's a mid-side pair, judged by the louder side")
         return t
@@ -1482,8 +1569,21 @@ class Resolver:
             raise SkipTarget("%s (%s) has no input patched." % (name or channel_label(c), channel_label(c)))
         t = self.target_for_source((c["grp"], c["n"]), name=name,
                                    where=channel_label(c), warnings=warnings)
+        t.preset = guess_preset(t.name, self.dca_names_of(c))
         self.console.channel_of[t.key] = (c["kind"], c["num"])
         return t
+
+    def dca_names_of(self, c):
+        try:
+            names = self.dcas()
+        except Exception:
+            return []
+        out = []
+        for tag in (c.get("tags") or "").split(","):
+            m = re.match(r"\s*#D(\d+)\s*$", tag)
+            if m and names.get(int(m.group(1))):
+                out.append(names[int(m.group(1))])
+        return out
 
     def resolve(self, inputs=(), channels=(), dcas=(), everything=False):
         targets, skipped = [], []
@@ -2267,7 +2367,9 @@ def main(argv=None, out=None):
                                           "gain_would": getattr(r, "gain_would", None),
                                           "peak_before": r.first.peak if r.first else None,
                                           "peak_after": r.last.peak if r.last else None,
-                                          "limit": r.limit} for r in results]}, indent=1))
+                                          "limit": r.limit, "preset": r.t.preset,
+                                          "target": target_peak_for(r.t, opts.get("target")),
+                                          "say": explain(r, opts)} for r in results]}, indent=1))
         else:
             out(line)
         speaker.say(line)

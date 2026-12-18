@@ -508,6 +508,49 @@ class TestResolution(unittest.TestCase):
 
 
 @unittest.skipUnless(HAVE_SHOW, "the full rig show file is not present")
+class TestSourceFamilies(unittest.TestCase):
+    """The gain target fits the source: from the name, and from the channel's DCA when the name alone can't say."""
+
+    def test_names_alone(self):
+        for name, want in [("Kick In", "drums"), ("Tom 3", "toms"), ("Conga", "perc"), ("Vocal Mic", "vocal"),
+                           ("Leslie Top", "line"), ("Bass DI", "instrument"), ("Lectern", "speech"),
+                           ("Room Pair", "room"), ("Bari Sax", "horns"), ("Bone 2", "horns"), ("Nord 4C", "line")]:
+            self.assertEqual(W.guess_preset(name), want, name)
+
+    def test_dca_settles_what_a_name_cannot(self):
+        self.assertEqual(W.guess_preset("Tenor 1", ["SAXES"]), "horns")
+        self.assertEqual(W.guess_preset("Tenor", ["CHOIR"]), "vocal")
+        self.assertEqual(W.guess_preset("Alto 1", ["CHOIR"]), "vocal")
+        self.assertEqual(W.guess_preset("Organ Bass", ["ORGAN"]), "line")
+        self.assertEqual(W.guess_preset("Bass Bone", ["BONES"]), "horns")
+        self.assertEqual(W.guess_preset("Viola 1", ["VIOLAS"]), "instrument")
+
+    def test_specific_names_beat_the_dca(self):
+        self.assertEqual(W.guess_preset("Room Mic", ["DRUMS"]), "room")
+        self.assertEqual(W.guess_preset("Guest DI", ["GUEST"]), "line")
+        self.assertEqual(W.guess_preset("Floor Tom", ["DRUMS"]), "toms")
+
+    def test_every_show_channel_has_a_family(self):
+        # every named channel with a preamp in every show in the folder gets a real family, not "default"
+        if not os.path.isdir(W.SHOWS_DIR):
+            self.skipTest("no WING Shows folder here")
+        for f in sorted(os.listdir(W.SHOWS_DIR)):
+            if not f.endswith(".snap"):
+                continue
+            sources, chans, dcas = W.load_show(os.path.join(W.SHOWS_DIR, f))
+            r = W.Resolver(None, (sources, chans, dcas))
+            for c in chans:
+                if c["name"] and c["grp"] in W.GAIN_GROUPS and c["n"]:
+                    self.assertNotEqual(W.guess_preset(c["name"], r.dca_names_of(c)), "default", (f, c["name"]))
+
+    def test_channel_target_uses_its_dca(self):
+        r = W.Resolver(make_sim())
+        t, _ = r.resolve(channels=["matt"])
+        self.assertEqual(t[0].preset, "vocal")
+        t, _ = r.resolve(inputs=["A1"])
+        self.assertEqual(t[0].preset, "drums")
+
+
 class TestCLI(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -569,6 +612,25 @@ class TestCLI(unittest.TestCase):
         self.assertTrue(data["dry_run"])
         self.assertEqual(r["gain_after"], r["gain_before"])
         self.assertGreater(r["gain_would"], r["gain_before"])
+        # plain words a voice assistant can read: what it heard, what a singer aims for, what it would do
+        self.assertEqual(r["preset"], "vocal")
+        self.assertEqual(r["target"], W.PRESETS["vocal"][0])
+        self.assertIn("A singer should peak around minus 12", r["say"])
+        self.assertIn("so the gain would go up", r["say"])
+        self.assertNotIn("-", r["say"].replace("Vocal Mic", ""))
+
+    def test_json_explains_silence_in_plain_words(self):
+        buf = io.StringIO()
+        old = sys.stdout
+        sys.stdout = buf
+        try:
+            self.cli("-c", "Kick In", "--json", "--dry-run", "--sim-signal", "A1=silent")
+        finally:
+            sys.stdout = old
+        r = json.loads(buf.getvalue())["inputs"][0]
+        self.assertEqual(r["outcome"], "silent")
+        self.assertIn("Nothing came in on Kick In", r["say"])
+        self.assertIn("cable", r["say"])
 
 
 # ---------------------------------------------------------------------------
