@@ -1,0 +1,127 @@
+WING auto gain, meet Gus
+
+What it is
+wing-autogain is a Terminal command on my Mac. Its name for itself is Gus. While someone plays, talks or sings, Gus reads that input's meter from the WING over the network and sets the preamp gain so the signal peaks at a sensible level. Then he tells you what he did, one sentence per input.
+It works on one input, a list, a whole DCA, or every channel.
+It only ever changes preamp gain. It never touches phantom power, faders, trims or anything else.
+It was built on 8 October 2026. Read "First time on the console" before the first session.
+
+What it sounds like
+Vocal Mic: peaks were minus 22. Raised gain 8 dB to 32. Now peaking around minus 10. Nice and healthy.
+Snare1 Top: WARNING, CLIPPING, peaks hit 0. Lowered gain 6 dB to 26. Now peaking around minus 11.
+Vox 4: WARNING, no signal heard. Gain left at 30. Check the cable and the mute.
+The numbers and the outcome always come first. Warnings always start with the word WARNING. The friendly remark comes last, so you can stop listening once you have the facts.
+Add --plain for facts only, no remarks.
+
+Speaking
+When you run it yourself in Terminal, Gus speaks each result as soon as that input is finished, then a short summary. He speaks through VoiceOver when VoiceOver is running, otherwise through the Mac's own voice.
+--quiet turns speaking off.
+--say turns it on even when it is not run from a Terminal window.
+When Gus is run for me remotely, nothing is spoken on the Mac. The same sentences come back as text to pass on. --json gives the results in a form another program can read exactly.
+If speech fails for any reason, the run carries on.
+One thing to know: if VoiceOver is also reading new Terminal text aloud, you may hear each line twice. If that happens, use --quiet and let VoiceOver read the screen.
+
+Quick start
+Practise on the pretend console first. Nothing real is touched:
+wing-autogain --simulate --dca VOCALS
+wing-autogain --simulate --channel "Vocal Mic" --dry-run
+wing-autogain --simulate --undo
+
+Practising with real recordings
+The pretend WING can play real tracks instead of made-up levels, so you can hear how Gus copes with real drums and singers:
+wing-autogain --simulate --sim-audio "A1=~/Music/kick.wav,B22=~/Music/vox.wav@-30" --channel "Kick In,Vocal Mic"
+Each track plays as if it were that input at 0 dB gain. @-30 makes it 30 dB quieter, for a mic that needs more gain. Gus's gain moves it up and down, and anything over full scale clips, like on the console.
+--sim-audio-dir takes a folder instead, with files named after the channels: Kick In.wav, Vocal Mic.wav, Overheads L.wav and Overheads R.wav for a stereo pair. A1.wav works too.
+16 and 24-bit WAV files work as they are. AIFF, FLAC, MP3 and 32-bit float WAV go through ffmpeg first. If a file can't be read, Gus says so and that input keeps a made-up signal.
+
+On the console, tell it the address once:
+wing-autogain --set-host <the console's address>
+or let it look for the console:
+wing-autogain --discover
+
+Then:
+wing-autogain --channel "Vocal Mic"
+wing-autogain --dca DRUMS --each
+wing-autogain --input A1,A2,B22
+wing-autogain --all --dry-run
+wing-autogain --undo
+
+Picking inputs
+--channel takes a name, a channel number, or "aux 1". A unique start of a name is enough, so --channel matt works.
+--dca takes a DCA name or number, and does every channel in it.
+--input takes the source itself: A1 is input 1 on the drum stage box, B22 is input 22 on the other one, LCL3 is local input 3 on the console.
+--all does every channel patched to a stage box or local input.
+--show "full rig" reads names from that show file instead of asking the console. Part of the file name is enough: when several shows match, the shortest name wins, so "full rig" means Studio - Band, full rig. The full file name works too. Gus then checks the console has the same names, and warns you if it looks like a different show is loaded.
+Stereo sources such as Overheads are handled as a pair. The louder side decides, and both sides get the same gain.
+Click, Computer, Phone and other inputs with no preamp are skipped, and Gus says so.
+
+How a run goes
+1. Gus reads each input's current gain, and asks the console for the allowed gain range.
+2. He listens for 8 seconds. Change that with --listen.
+3. He works out each input's peak, and how much of the time there was real signal.
+4. He moves the gain toward the target, in the console's half-dB steps, by at most 12 dB at a time.
+5. If anything moved, he listens again to check it landed. If it still needs more, because of the 12 dB limit or clipping, he goes again, up to three times. Each check counts everything he has heard so far, so one quiet bar on the check can't talk him into raising a gain he just set.
+6. He reports, logs every change, and keeps the old values so --undo can put them back.
+By default everyone plays together and every input is measured at once. With --each, Gus does one input at a time and names each one before he listens. That means less bleed from the rest of the band. Add --wait to have him wait for Return before each input.
+
+Targets
+Targets are where the loudest peaks should land on the input meter, in dB below full scale:
+Vocals, minus 12.
+Speech and talkback, minus 10.
+Drums, minus 10.
+Toms, minus 14.
+Hand percussion, minus 12.
+Horns, minus 12.
+Keys, DI and line level, minus 10.
+Guitar and bass, minus 10.
+Room and ambience mics, minus 14.
+Anything else, minus 12.
+Gus picks the target from each input's name. Vocal Mic is a vocal, Tom 3 is a tom, Montage is line level. --target vocal forces a preset for the whole run, and --target -14 sets an exact level. He will never aim hotter than minus 6.
+Within 2 dB of the target counts as right, and nothing moves. That stops him chasing the small changes in how hard someone plays.
+Why these numbers: the usual advice for digital recording and digital consoles is an average level around minus 18 dBFS with peaks between minus 12 and minus 6. Slate Digital and Boris FX both give this advice in their gain staging guides. Gus aims at the safe end of that range for two reasons. People play and sing louder in the show than at soundcheck, especially singers and horns. And the console only sends a meter reading every 50 milliseconds, so the very fastest drum hits may be a little louder than he sees. Drums, keys and DI sources sit a little hotter because their soundcheck level is close to their show level.
+Toms sit lower because most of what a tom mic hears while the band plays is the rest of the kit. In a real recording, two out of three 8-second stretches mid-song had no tom hit at all. If Gus sets the gain from that, the next fill comes in about 12 dB hotter. So when toms are part of a whole-band run, Gus says once that they're best done one at a time while the drummer plays them. With --each and the drummer on the toms, they land right on target.
+wing-autogain --presets lists them.
+
+Safety
+It only writes preamp gain. The code refuses any other kind of change.
+It never raises gain on an input that is silent, or that only made a brief blip. You get a warning instead. A blip means one or two bumps. A snare playing a groove at low gain shows up as lots of short separate hits, and that counts as real signal.
+It never moves more than 12 dB in one step. --max-step can make that smaller, and it can never go above 18.
+If an input is clipping, it comes down at least 6 dB and gets measured again, because a clipped meter cannot show how loud the signal really is.
+--max-gain 40 sets a ceiling of your own.
+If the console didn't answer, or no meter data came back, nothing changes and Gus says so.
+After every change Gus reads the gain back from the console. If the console stored a different value, he tells you.
+If the level didn't move when the gain moved, he warns you. Either the player changed how loud they were playing, or the stage box isn't taking gain changes from the console. Real music moves 3 to 6 dB between one 8 seconds and the next all by itself, so he only says this when the gain moved at least 6 dB and the level moved less than a third of that. If it does happen, he stops raising that input.
+Raising preamp gain also raises that input in the in-ear mixes and any wedges. On a stage with wedges, use a smaller --max-step.
+Only one run can happen at a time.
+Control-C stops it. Anything already changed is in the log, and --undo puts it back.
+
+Undo, status and the log
+wing-autogain --undo puts back the gains from the last run. Run it again to step back one more run.
+If someone changed an input by hand after Gus set it, undo leaves that input alone and tells you. --force restores it anyway.
+wing-autogain --status --dca VOCALS reads each input's gain and phantom state, and repeats the last run's results.
+Every change is logged with its old and new value, in a file called .wing-autogain.log in my home folder.
+
+First time on the console
+These parts come straight from Behringer's official remote protocol document:
+Preamp gain is set and read over OSC on network port 2223.
+Gain on both stage boxes and the local inputs runs from minus 3 to plus 45.5 dB in half-dB steps.
+Meters come over the console's other network protocol, on port 2222, not over OSC. The data arrives about every 50 milliseconds for 5 seconds at a time unless it is renewed.
+Do these the first time:
+1. Run the probe on each stage box: have someone talk into drum box input 3, and run wing-autogain --probe A. It should report index 3. Do the same for B. A mic clipping on the console should read about 0.
+2. The DL32 firmware 3.0 notes add support for the WING, so update the DL32s to 3.1 first. Gus warns if the level doesn't follow the gain.
+3. On a stereo pair, Gus checks and sets both sides if needed.
+4. If Gus can't read the console's text for the gain range, he falls back to the document's numbers.
+5. The Mac's firewall has to let meter data in. If --probe says no meter data arrived, that is the first thing to check.
+If --probe looks wrong, there is a fallback: --meter channel reads each channel's input meter instead. That needs each input patched to a channel.
+
+How Gus was tested on real music
+On 8 October 2026 Gus was run over a real live multitrack: kick, two snares, three toms, hi-hat, overheads, Leslie, keys, guitar, vocal and the backing tracks, 81 minutes each. For every one of those tracks he was started too low, about right, and clipping, at 40 random places in the set where that instrument was playing. A bass, a trumpet and a sax take from my own REAPER sessions joined them for whole-band runs.
+What it showed, and what changed:
+1. The warning about the level not following the gain went off in up to half of the runs on real music, because songs get louder and softer on their own. Now it is 10 percent or less, and a stage box that really ignores gain is still caught.
+2. On a check pass, a softer bar could make him raise again, then lower again. Now each check counts everything heard so far. How often a vocal ended up clipping when started about right went from 28 to 8 percent, and the overheads from 28 to 10.
+3. A snare at low gain plays short separate hits, and 30 percent of the time he called that a blip and left it alone. Now none.
+4. Toms clipped in 43 to 82 percent of whole-band runs. With their own target, it's 0 to 42 percent, and when the tom is played on its own it's almost never.
+Things that already worked and were left alone: the 8-second listen, the 12 dB step, the 2 dB window, and the other targets. Kick, snare, keys, guitar and backing tracks landed within about 2 dB of the song's loudest moments in most runs. Listening for 12 or 16 seconds helps a little more with singers and sparse parts, so --listen 12 is worth trying for those.
+
+Where it lives
+The command is wing-autogain, in my bin folder. The code is in Projects, wing-autogain, along with its automated tests.
